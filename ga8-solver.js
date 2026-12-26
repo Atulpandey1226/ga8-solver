@@ -166,6 +166,9 @@
   // 6) Tiniest brain (trained model, 481 counted bytes, ~95.2% local augmented test)
   fill('q-tiniest-brain-server', JSON.stringify(TINY_MODEL));
 
+
+  // 7) Video Finder skill (transcript corpus + SKILL.md hosted on jsDelivr/GitHub)
+  fill('q-tds-video-finder-server', 'https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-videofinder-22f2000145@7c54328f2de87b1219761f8cd4a01d93f22f60a3/skill.md');
+
   console.log('%cDONE filling. Now press Check on each question once, review scores, then Save. Do NOT press Check all repeatedly l- attempts are limited (Burn/Phish/Research 4, Formaliser 5).', 'font-weight:bold');
-  console.log('NOT YET SOLVED: q-tds-video-finder-server (skill/data server pending).');
 })();
