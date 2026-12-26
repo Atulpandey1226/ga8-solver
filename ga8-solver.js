@@ -154,9 +154,18 @@
   fill('q-merkle-vault-server', WORKER + '/merkle');
   fill('q-codebreaker-server', WORKER + '/codebreaker');
 
+
+  // 5b) Spec Game: interviewed live (SOP governs sort_by/top_n/weekend_handling), receipts collected
+  fill('q-spec-game-server', {
+    date_format: 'DD/MM/YYYY', currency: 'USD', include_tax: 'tax_excluded', rounding: 'round_none',
+    sort_by: 'sort_date', top_n: 'top_25', include_returns: 'returns_out', weekend_handling: 'wk_include',
+    receipts: { date_format: '0750a3db691e', currency: '77b5d0db0577', include_tax: '89f2baef5884', rounding: 'cc90e8ce0b6e',
+                sort_by: '4d3b3149efa9', top_n: 'b7303290db40', include_returns: 'afc37f33abf6', weekend_handling: '6a3ad4573f7b' },
+  });
+
   // 6) Tiniest brain (trained model, 481 counted bytes, ~95.2% local augmented test)
   fill('q-tiniest-brain-server', JSON.stringify(TINY_MODEL));
 
   console.log('%cDONE filling. Now press Check on each question once, review scores, then Save. Do NOT press Check all repeatedly l- attempts are limited (Burn/Phish/Research 4, Formaliser 5).', 'font-weight:bold');
-  console.log('NOT YET SOLVED: q-spec-game-server (needs your AI Pipe token to interview), q-tds-video-finder-server (skill/data server pending).');
+  console.log('NOT YET SOLVED: q-tds-video-finder-server (skill/data server pending).');
 })();
