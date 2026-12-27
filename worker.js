@@ -205,13 +205,18 @@ const MODEL_MZN = "__MODEL_MZN_JSON__";
 const SKILL_TEXT_TEMPLATE = "# TDS Video Finder \u2014 find the lecture moment for a doubt\n\nYou must reply with YouTube links (with timestamps) to TDS lectures\nthat discuss the topic in the doubt. Use the search endpoint first \u2014\nit does the ranking for you.\n\n## Step 1: search\n\n```bash\ncurl -s \"%%ORIGIN%%/search?q=<the doubt, URL-encoded>\"\n```\n\nExample:\n\n```bash\ncurl -s \"%%ORIGIN%%/search?q=deploy%20app%20to%20google%20cloud\"\n```\n\nThe response is JSON: `links` (best first, up to 5) and `matches`\n(the transcript snippets they came from, with video id and start second).\n\n## Step 2: reply\n\nReply with **only** this JSON, copying the `links` from the search\nresponse exactly (best first, keep their order):\n\n```json\n{\"question\": \"<the doubt>\", \"links\": [\"https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDSs\"]}\n```\n\nQuickly check the `matches` text really discusses the doubt's topic.\nIf the top links are irrelevant, use the next matches from the same\nresponse instead. At most 5 links, distinct videos.\n\n## Fallback (only if search fails)\n\n```bash\ncurl -sL %%ORIGIN%%/corpus | gzip -d > /tmp/c.tsv\ngrep -i -F \"KEYWORD\" /tmp/c.tsv | cut -f1 | sort | uniq -c | sort -nr | head -3\nawk -F'\\t' -v v=VIDEO_ID '$1==v' /tmp/c.tsv | grep -i -F \"KEYWORD\" | head -5\n```\n\nEach corpus line is `VIDEO_ID<TAB>START_SECONDS<TAB>TEXT`. Pick\nkeywords (tools/names) from the doubt, expand synonyms\n(deploy\u2192host,cloud; docker\u2192container; rag\u2192retrieval,embedding).\nBuild links as `https://www.youtube.com/watch?v=<id>&t=<start>s`.\n";
 const CORPUS_URL = "https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-videofinder-22f2000145@master/corpus.tsv.gz";
 let CORPUS_CACHE = null;
-const STOPWORDS = new Set("the a an and or of to in how do does is are what where when which who why can i me my we you it this that for on with as at by from".split(" "));
+const STOPWORDS = new Set("the a an and or of to in into on with for how do i does is are was be can could would should my your our we you it this that them then than show me explain want need help video videos lecture lectures tds where when which who why what use using used get got make build built".split(" "));
+const SHORT_OK = new Set("ai ml s3 db ci cd uv js ts go sql api git rag llm gcp aws csv dom css orm etl ec2 cli jwt xml".split(" "));
+const SYN = { deploy: ["deploy","deployment","host","hosting"], docker: ["docker","container","containers"], github: ["github","git"], rag: ["rag","retrieval","embedding","embeddings"], scrape: ["scrape","scraping","crawl","beautifulsoup"], llm: ["llm","gpt","openai"], sql: ["sql","duckdb","sqlite","query"], excel: ["excel","spreadsheet"], secret: ["secret","token","environment"], ngrok: ["ngrok","tunnel"], endpoint: ["endpoint","api"], embeddings: ["embedding","embeddings"] };
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 async function searchCorpus(q) {
   if (!CORPUS_CACHE) {
     const up = await fetch(CORPUS_URL);
     CORPUS_CACHE = await new Response(up.body.pipeThrough(new DecompressionStream("gzip"))).text();
   }
-  const terms = [...new Set(q.toLowerCase().split(/[^a-z0-9]+/).filter((x) => x.length > 2 && !STOPWORDS.has(x)))];
+  const base = [...new Set(q.toLowerCase().split(/[^a-z0-9]+/).filter((x) => x && !STOPWORDS.has(x) && (x.length > 2 || SHORT_OK.has(x))))];
+  const terms = [...new Set(base.flatMap((w) => SYN[w] || [w]))];
+  const pats = terms.map((t) => new RegExp("\\b" + reEsc(t) + "\\b", "g"));
   const scored = [];
   for (const line of CORPUS_CACHE.split("\n")) {
     const t1 = line.indexOf("\t"); if (t1 < 0) continue;
@@ -219,7 +224,7 @@ async function searchCorpus(q) {
     const id = line.slice(0, t1), start = line.slice(t1 + 1, t2), text = line.slice(t2 + 1);
     const low = text.toLowerCase();
     let distinct = 0, occ = 0;
-    for (const term of terms) { const c = low.split(term).length - 1; if (c > 0) { distinct++; occ += c; } }
+    for (const p of pats) { const m = low.match(p); if (m) { distinct++; occ += m.length; } }
     if (distinct) scored.push({ id, start: +start, score: distinct * 10 + Math.min(occ, 20), text: text.slice(0, 160) });
   }
   scored.sort((a, b) => b.score - a.score);
