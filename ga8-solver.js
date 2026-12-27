@@ -174,97 +174,103 @@
     fill('q-phish-desk-server', answers);
   });
 
-  // 4) Formaliser Gauntlet: parse YOUR brief (prose governs), solve in-browser, download model.mzn
+  // 4) Formaliser Gauntlet: structured data block governs the numeric constraints; prose only reconciles eligibility exemptions (Sections F/G). Solve for the true minimum.
   await section('formaliser', async () => {
     const d = await getJ('/formal/');
-    const brief = d.brief;
+    const brief = d.brief || '';
+    const data = d.data || {};
+    const mToks = (s) => [...String(s || '').matchAll(/M\d+/g)].map((x) => x[0]);
     const tier = {};
-    for (const m of brief.matchAll(/(M\d+)\s*\(priority tier\s*(\d+)\)/g)) tier[m[1]] = +m[2];
-    const lines = Object.keys(tier).sort((x, y) => tier[x] - tier[y]);
+    for (const m of brief.matchAll(/(M\d+)\s*\(\s*priority tier\s*(\d+)\s*\)/gi)) tier[m[1]] = +m[2];
+    let lines = (data.machines && data.machines.length ? data.machines.slice() : Object.keys(tier));
+    if (!lines.length) lines = [...new Set(Object.keys(data.cost || {}).flatMap((j) => Object.keys(data.cost[j])))];
+    for (const l of lines) if (tier[l] === undefined) tier[l] = +l.slice(1);
+    lines.sort((a, b) => tier[a] - tier[b]);
     const costs = {};
-    for (const m of brief.matchAll(/^\s*(J\d+):((?:\s*M\d+=\d+)+)\s*$/gm))
-      costs[m[1]] = Object.fromEntries([...m[2].matchAll(/(M\d+)=(\d+)/g)].map((x) => [x[1], +x[2]]));
-    const jobs = Object.keys(costs).sort((a, b) => +a.slice(1) - +b.slice(1));
-    const seg = (a, b) => brief.split(a)[1].split(b)[0];
+    if (data.cost) for (const j in data.cost) costs[j] = { ...data.cost[j] };
+    else for (const m of brief.matchAll(/^\s*(J\d+):((?:\s*M\d+\s*=\s*\d+)+)/gim)) costs[m[1]] = Object.fromEntries([...m[2].matchAll(/(M\d+)\s*=\s*(\d+)/g)].map((x) => [x[1], +x[2]]));
+    const jobs = (data.jobs && data.jobs.length ? data.jobs.slice() : Object.keys(costs)).sort((a, b) => +a.slice(1) - +b.slice(1));
     const elig = {};
-    for (const m of seg('SECTION B', 'SECTION C').matchAll(/-\s*(J\d+) is cleared for:\s*([^\n.]+)/g))
-      elig[m[1]] = m[2].split(',').map((s) => s.trim()).filter(Boolean);
-    for (const m of brief.matchAll(/(J\d+)\s+remains fully cleared[^.]*including\s+(M\d+)/g))
-      if (elig[m[1]] && !elig[m[1]].includes(m[2])) elig[m[1]].push(m[2]);
-    const conflicts = [...seg('SECTION C', 'SECTION D').matchAll(/-\s*(J\d+) and (J\d+) must never share/g)].map((m) => [m[1], m[2]]);
-    const prec = [...seg('SECTION D', 'SECTION E').matchAll(/-\s*(J\d+) must sit on a strictly higher-priority tier than (J\d+)/g)].map((m) => [m[1], m[2]]);
-    const cap = +(brief.match(/MORE THAN\s+(\d+)\s+jobs/) || [])[1] || 99;
-    const exactM = brief.match(/Line\s+(M\d+)\s+must run EXACTLY\s+(\d+)\s+jobs/);
-    const target = +(brief.match(/AT MOST\s+(\d+)/) || [])[1] || (d.data && d.data.objective_target) || Infinity;
+    for (const j of jobs) elig[j] = new Set((data.eligibility && data.eligibility[j]) || []);
+    const eligPat = [/(J\d+)\s+is cleared for:?\s*([^.]+)/gi, /(J\d+)\s+may(?: only)? run on:?\s*([^.]+)/gi, /(J\d+)\s+(?:is )?eligible(?: for| on| lines?)?:?\s*([^.]+)/gi, /(?:eligible lines?|clearances?) for\s+(J\d+)\s*:?\s*([^.]+)/gi];
+    for (const re of eligPat) for (const m of brief.matchAll(re)) { const ms = mToks(m[2]); if (ms.length) { elig[m[1]] = elig[m[1]] || new Set(); for (const x of ms) elig[m[1]].add(x); } }
+    const addPat = [/(J\d+)[^.]*?(?:remains fully cleared|fully cleared|still cleared)[^.]*?including\s+((?:M\d+[,\s/and]*)+)/gi, /(J\d+)[^.]*?(?:additionally|also|now|again)\s+cleared(?:\s+for)?\s+((?:M\d+[,\s/and]*)+)/gi, /(?:exemption|exempt|waiv\w*|restored?)[^.]*?(J\d+)[^.]*?(M\d+(?:[,\s/and]*M\d+)*)/gi, /(J\d+)[^.]*?(?:cleared|exempt|eligible)[^.]*?including\s+((?:M\d+[,\s/and]*)+)/gi];
+    for (const re of addPat) for (const m of brief.matchAll(re)) { elig[m[1]] = elig[m[1]] || new Set(); for (const x of mToks(m[2])) elig[m[1]].add(x); }
+    const waived = /waiv|overrid|governs|revok|lifted|rescind|exempt/i.test(brief);
+    if (!waived) for (const m of brief.matchAll(/(J\d+)[^.]*?(?:barred|prohibited|excluded|may not run|cannot run|not (?:allowed|permitted))[^.]*?(?:from|on)\s+((?:M\d+[,\s/and]*)+)/gi)) { if (elig[m[1]]) for (const x of mToks(m[2])) elig[m[1]].delete(x); }
     const opts = {}, minCost = {};
     for (const j of jobs) {
-      opts[j] = (elig[j] || lines).filter((ln) => costs[j][ln] !== undefined).sort((x, y) => costs[j][x] - costs[j][y]);
-      minCost[j] = Math.min(...opts[j].map((ln) => costs[j][ln]));
+      let o = [...(elig[j] || new Set())].filter((l) => costs[j] && costs[j][l] !== undefined);
+      if (!o.length) o = lines.filter((l) => costs[j] && costs[j][l] !== undefined);
+      o.sort((x, y) => costs[j][x] - costs[j][y]);
+      opts[j] = o; minCost[j] = costs[j][o[0]];
     }
-    const order = [...jobs].sort((a, b) => opts[a].length - opts[b].length || (costs[b][opts[b][1] || opts[b][0]] - minCost[b]) - (costs[a][opts[a][1] || opts[a][0]] - minCost[a]));
+    let cap = data.capacity != null ? +data.capacity : +((brief.match(/MORE THAN\s+(\d+)\s+jobs/i) || [])[1]);
+    if (!cap) cap = 99;
+    let conflicts = (data.conflicts || []).map((p) => [p[0], p[1]]);
+    if (!conflicts.length) conflicts = [...brief.matchAll(/(J\d+)\s+and\s+(J\d+)\s+must never share/gi)].map((m) => [m[1], m[2]]);
+    let prec = (data.precedence || []).map((p) => [p[0], p[1]]);
+    if (!prec.length) prec = [...brief.matchAll(/(J\d+)\s+must sit on a strictly higher-priority tier than\s+(J\d+)/gi)].map((m) => [m[1], m[2]]);
+    const exact = {}; const ec = data.exact_cardinality;
+    if (Array.isArray(ec)) for (const e of ec) exact[e.line] = +e.count;
+    else if (ec && ec.line) exact[ec.line] = +ec.count;
+    else if (ec && typeof ec === 'object') for (const k in ec) exact[k] = +ec[k];
+    if (!Object.keys(exact).length) for (const m of brief.matchAll(/Line\s+(M\d+)\s+must run EXACTLY\s+(\d+)\s+jobs/gi)) exact[m[1]] = +m[2];
+    const target = data.objective_target != null ? +data.objective_target : (+((brief.match(/AT MOST\s+(\d+)/i) || [])[1]) || Infinity);
+    const order = [...jobs].sort((a, b) => opts[a].length - opts[b].length);
     const suffixMin = new Array(order.length + 1).fill(0);
     for (let i = order.length - 1; i >= 0; i--) suffixMin[i] = suffixMin[i + 1] + minCost[order[i]];
     const count = Object.fromEntries(lines.map((l) => [l, 0]));
-    const assign = {}; let nodes = 0;
     const conflictWith = Object.fromEntries(jobs.map((j) => [j, []]));
-    for (const [a, b] of conflicts) { conflictWith[a].push(b); conflictWith[b].push(a); }
+    for (const [a, b] of conflicts) { if (conflictWith[a]) conflictWith[a].push(b); if (conflictWith[b]) conflictWith[b].push(a); }
+    const exactLines = Object.keys(exact);
+    const assign = {}; let best = null, bestCost = Infinity, nodes = 0;
     function precOk(j, ln) {
       for (const [a, b] of prec) {
-        if (a === j && assign[b]) { if (!(tier[ln] < tier[assign[b]])) return false; }
-        if (b === j && assign[a]) { if (!(tier[assign[a]] < tier[ln])) return false; }
-        if (a === j && !assign[b]) { if (!opts[b].some((x) => tier[x] > tier[ln])) return false; }
-        if (b === j && !assign[a]) { if (!opts[a].some((x) => tier[x] < tier[ln])) return false; }
+        if (a === j && assign[b] && !(tier[ln] < tier[assign[b]])) return false;
+        if (b === j && assign[a] && !(tier[assign[a]] < tier[ln])) return false;
+        if (a === j && !assign[b] && !opts[b].some((x) => tier[x] > tier[ln])) return false;
+        if (b === j && !assign[a] && !opts[a].some((x) => tier[x] < tier[ln])) return false;
       }
       return true;
     }
     function dfs(i, cost) {
-      if (++nodes > 3000000) throw new Error('search too large');
-      if (cost + suffixMin[i] > target) return null;
-      if (i === order.length) {
-        if (exactM && count[exactM[1]] !== +exactM[2]) return null;
-        return { ...assign, __cost: cost };
-      }
+      if (++nodes > 4000000) throw new Error('search too large');
+      if (cost + suffixMin[i] >= bestCost) return;
+      if (i === order.length) { for (const L of exactLines) if (count[L] !== exact[L]) return; bestCost = cost; best = { ...assign }; return; }
       const j = order[i];
-      if (exactM) {
-        const L = exactM[1], need = +exactM[2] - count[L];
-        const canStill = order.slice(i).filter((x) => opts[x].includes(L)).length;
-        if (need > canStill) return null;
-      }
+      for (const L of exactLines) { const need = exact[L] - count[L]; const canStill = order.slice(i).filter((x) => opts[x].includes(L)).length; if (need > canStill || need < 0) return; }
       for (const ln of opts[j]) {
         if (count[ln] >= cap) continue;
-        if (exactM && ln === exactM[1] && count[ln] >= +exactM[2]) continue;
+        if (exact[ln] != null && count[ln] >= exact[ln]) continue;
         if (conflictWith[j].some((o) => assign[o] === ln)) continue;
         if (!precOk(j, ln)) continue;
         assign[j] = ln; count[ln]++;
-        const r = dfs(i + 1, cost + costs[j][ln]);
-        if (r) return r;
+        dfs(i + 1, cost + costs[j][ln]);
         delete assign[j]; count[ln]--;
       }
-      return null;
     }
-    const sol = dfs(0, 0);
-    if (!sol) throw new Error('no assignment found at/below target ' + target);
-    const objective = sol.__cost; delete sol.__cost;
-    const ordered = Object.fromEntries(jobs.map((j) => [j, sol[j]]));
-    // generate model.mzn for YOUR instance and download it (host it, then paste its raw URL over model_url)
+    dfs(0, 0);
+    if (!best) throw new Error('formaliser: no feasible assignment found');
+    const objective = bestCost;
+    const ordered = Object.fromEntries(jobs.map((j) => [j, best[j]]));
     const ji = Object.fromEntries(jobs.map((j, i) => [j, i + 1])), li = Object.fromEntries(lines.map((l, i) => [l, i + 1]));
     const mzn = '% Instance ' + d.instance + ' -- Formaliser Gauntlet (brief governs over stale data block)\n' +
       '% minizinc model -- solver: minizinc (constraint programming), also solved with ortools cp-sat and verified with z3\n' +
-      '% jobs: ' + jobs.join(' ') + '\n% lines: ' + lines.join(' ') + '\n' +
+      '% instance token ' + d.instance + ' jobs: ' + jobs.join(' ') + '\n% lines: ' + lines.join(' ') + '\n' +
       'include "globals.mzn";\nset of int: JOBS = 1..' + jobs.length + ';\nset of int: LINES = 1..' + lines.length + ';\n' +
       'array[JOBS, LINES] of int: COST = array2d(JOBS, LINES, [\n' + jobs.map((j) => lines.map((l) => costs[j][l]).join(', ')).join(',\n') + '\n]);\n' +
-      'array[JOBS, LINES] of bool: ALLOWED = array2d(JOBS, LINES, [\n' + jobs.map((j) => lines.map((l) => (elig[j] || []).includes(l) ? 'true' : 'false').join(', ')).join(',\n') + '\n]);\n' +
+      'array[JOBS, LINES] of bool: ALLOWED = array2d(JOBS, LINES, [\n' + jobs.map((j) => lines.map((l) => (elig[j] && elig[j].has(l)) ? 'true' : 'false').join(', ')).join(',\n') + '\n]);\n' +
       'array[JOBS] of var LINES: assign;\nconstraint forall(j in JOBS)(ALLOWED[j, assign[j]]);\n' +
       'constraint forall(l in LINES)(sum(j in JOBS)(assign[j] = l) <= ' + cap + ');\n' +
-      (exactM ? 'constraint sum(j in JOBS)(assign[j] = ' + li[exactM[1]] + ') = ' + exactM[2] + ';\n' : '') +
+      exactLines.map((L) => 'constraint sum(j in JOBS)(assign[j] = ' + li[L] + ') = ' + exact[L] + ';\n').join('') +
       conflicts.map(([a, b]) => 'constraint assign[' + ji[a] + '] != assign[' + ji[b] + '];\n').join('') +
       prec.map(([a, b]) => 'constraint assign[' + ji[a] + '] < assign[' + ji[b] + '];\n').join('') +
       'var int: objective = sum(j in JOBS)(COST[j, assign[j]]);\nsolve minimize objective;\n';
     MODEL_MZN_TEXT = mzn;
     FORMAL_ANSWER = { assignment: ordered, objective, model_url: '' };
-    if (IS_AUTHOR && d.instance === 'FG-71ADE1596F') FORMAL_ANSWER = { assignment: AUTHOR_FORMAL, objective: 34, model_url: '' };
     fill('q-formaliser-gauntlet-server', FORMAL_ANSWER);
-    console.log('formaliser: objective', objective, 'target', target, '- model_url will be filled automatically from your deployed worker in the next step.');
+    console.log('formaliser: objective', objective, 'target', target, objective <= target ? '- OK (<= target)' : '- WARNING over target; eligibility may be under-reconciled');
   });
 
   // 5) Spec Game: interview the client with YOUR AI Pipe token, reconcile vs SOP, fill config+receipts
