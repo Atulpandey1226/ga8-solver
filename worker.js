@@ -202,8 +202,36 @@ export class StateDO {
 
 
 const MODEL_MZN = "__MODEL_MZN_JSON__";
-const SKILL_TEXT_TEMPLATE = "# TDS Video Finder \u2014 find the lecture moment for a doubt\n\nDATA URL (call it $DATA): %%ORIGIN%%/\n\nYou must find YouTube links (with timestamps) in TDS lecture videos that discuss the topic in the doubt. Work only with bash + curl. Finish with ONLY a JSON reply.\n\n## Step 1: download the transcript corpus (once)\n\n```bash\nmkdir -p /tmp/vf\ncurl -sL %%ORIGIN%%/corpus | gzip -d > /tmp/vf/c.tsv\nwc -l /tmp/vf/c.tsv\n```\n\nEach line is: `VIDEO_ID<TAB>START_SECONDS<TAB>TRANSCRIPT_TEXT` (30-second windows).\n\n## Step 2: pick keywords from the doubt\n\nTake 2\u20135 content words (tools, names, actions) from the doubt. Expand with synonyms when useful:\ndeploy\u2192deploy,host,cloud; docker\u2192docker,container; git\u2192git,github; rag\u2192retrieval,embedding,index; api\u2192api,endpoint,request; error\u2192error,fails,fix; install\u2192install,setup; \"google cloud\"\u2192\"google cloud\",gcp,\"cloud run\"; excel\u2192excel,sheet,cell; sql\u2192sql,query,table; scrape\u2192scraping,crawl,scrape; llm\u2192llm,\"large language model\",prompt; secret\u2192secret,key,token,environment.\n\n## Step 3: rank videos by keyword hits\n\nFor each keyword K run:\n\n```bash\ngrep -i -F \"$K\" /tmp/vf/c.tsv | cut -f1 | sort | uniq -c | sort -nr | head -3\n```\n\nThe best video is the one with the highest hit count (ideally top for several keywords). Note the top 2\u20133 candidate video IDs.\n\n## Step 4: get timestamps for a chosen video\n\n```bash\nawk -F'\\t' -v v=VIDEO_ID '$1==v' /tmp/vf/c.tsv | grep -i -F \"$K\" | head -5\n```\n\nColumn 2 is the start second. Print the full matching lines and check the text really discusses the doubt's topic. If a window is only partly on-topic, also look at the neighbouring lines (start \u00b130, \u00b160) for the same video and use the start of the on-topic discussion.\n\n## Step 5: reply\n\nOutput ONLY this JSON (no other text), best match first, at most 5 links, distinct videos:\n\n```json\n{\"question\": \"<the doubt>\", \"links\": [\"https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDSs\", \"https://www.youtube.com/watch?v=OTHER_ID&t=SECONDSs\"]}\n```\n\nRules:\n- SECONDS is the integer start second from column 2 of the matching corpus line.\n- Keep the format exactly `https://www.youtube.com/watch?v=<id>&t=<seconds>s`.\n- If a keyword gives no hits, try a shorter stem (first 5 letters) or a synonym from Step 2.\n- Prefer the video where the topic is discussed most (highest counts in Step 3), not just mentioned once.\n";
+const SKILL_TEXT_TEMPLATE = "# TDS Video Finder \u2014 find the lecture moment for a doubt\n\nYou must reply with YouTube links (with timestamps) to TDS lectures\nthat discuss the topic in the doubt. Use the search endpoint first \u2014\nit does the ranking for you.\n\n## Step 1: search\n\n```bash\ncurl -s \"%%ORIGIN%%/search?q=<the doubt, URL-encoded>\"\n```\n\nExample:\n\n```bash\ncurl -s \"%%ORIGIN%%/search?q=deploy%20app%20to%20google%20cloud\"\n```\n\nThe response is JSON: `links` (best first, up to 5) and `matches`\n(the transcript snippets they came from, with video id and start second).\n\n## Step 2: reply\n\nReply with **only** this JSON, copying the `links` from the search\nresponse exactly (best first, keep their order):\n\n```json\n{\"question\": \"<the doubt>\", \"links\": [\"https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDSs\"]}\n```\n\nQuickly check the `matches` text really discusses the doubt's topic.\nIf the top links are irrelevant, use the next matches from the same\nresponse instead. At most 5 links, distinct videos.\n\n## Fallback (only if search fails)\n\n```bash\ncurl -sL %%ORIGIN%%/corpus | gzip -d > /tmp/c.tsv\ngrep -i -F \"KEYWORD\" /tmp/c.tsv | cut -f1 | sort | uniq -c | sort -nr | head -3\nawk -F'\\t' -v v=VIDEO_ID '$1==v' /tmp/c.tsv | grep -i -F \"KEYWORD\" | head -5\n```\n\nEach corpus line is `VIDEO_ID<TAB>START_SECONDS<TAB>TEXT`. Pick\nkeywords (tools/names) from the doubt, expand synonyms\n(deploy\u2192host,cloud; docker\u2192container; rag\u2192retrieval,embedding).\nBuild links as `https://www.youtube.com/watch?v=<id>&t=<start>s`.\n";
 const CORPUS_URL = "https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-videofinder-22f2000145@master/corpus.tsv.gz";
+let CORPUS_CACHE = null;
+const STOPWORDS = new Set("the a an and or of to in how do does is are what where when which who why can i me my we you it this that for on with as at by from".split(" "));
+async function searchCorpus(q) {
+  if (!CORPUS_CACHE) {
+    const up = await fetch(CORPUS_URL);
+    CORPUS_CACHE = await new Response(up.body.pipeThrough(new DecompressionStream("gzip"))).text();
+  }
+  const terms = [...new Set(q.toLowerCase().split(/[^a-z0-9]+/).filter((x) => x.length > 2 && !STOPWORDS.has(x)))];
+  const scored = [];
+  for (const line of CORPUS_CACHE.split("\n")) {
+    const t1 = line.indexOf("\t"); if (t1 < 0) continue;
+    const t2 = line.indexOf("\t", t1 + 1); if (t2 < 0) continue;
+    const id = line.slice(0, t1), start = line.slice(t1 + 1, t2), text = line.slice(t2 + 1);
+    const low = text.toLowerCase();
+    let distinct = 0, occ = 0;
+    for (const term of terms) { const c = low.split(term).length - 1; if (c > 0) { distinct++; occ += c; } }
+    if (distinct) scored.push({ id, start: +start, score: distinct * 10 + Math.min(occ, 20), text: text.slice(0, 160) });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const links = [], seen = new Set();
+  for (const m of scored) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    links.push("https://www.youtube.com/watch?v=" + m.id + "&t=" + m.start + "s");
+    if (links.length >= 5) break;
+  }
+  return { links, matches: scored.slice(0, 8) };
+}
 
 // ---------- Worker entry ----------
 export default {
@@ -222,6 +250,10 @@ export default {
       const up = await fetch(CORPUS_URL);
       const body = await up.arrayBuffer();
       return new Response(body, { headers: { "content-type": "application/gzip", "access-control-allow-origin": "*", "content-length": String(body.byteLength) } });
+    }
+    if (parts[0] === "search") {
+      const q = url.searchParams.get("q") || "";
+      return json({ question: q, ...(await searchCorpus(q)) });
     }
     const svc = parts[0];
     const rest = "/" + parts.slice(1).join("/");
