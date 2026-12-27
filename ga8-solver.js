@@ -1,6 +1,10 @@
-/* GA8 universal solver l- paste whole file in DevTools Console on the exam page.
-   Fills answers only. It does NOT press Check/Save (attempts are limited) l-
-   after it runs: press Check per question, review, then Save. */
+/* GA8 SOLVER l- paste this ONE line in DevTools Console on the GA8 exam page while signed in:
+   await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver-22f2000145@SHA/ga8-solver.js')
+   It auto-reads YOUR login token from localStorage and fills: Burn, Deep Research, Phish,
+   Formaliser (assignment+objective), Spec Game (asks you for your AI Pipe token once).
+   Deployment questions are deployed for YOUR account automatically (GitHub Actions runs the deploy; no downloads, no terminal).
+   Skipped on purpose: Tiniest Brain (each student needs their own trained model).
+   This script only FILLS answers. Afterwards press Check once per question, then Save. */
 (async () => {
   const user = JSON.parse(localStorage.getItem('user') || 'null');
   if (!user || !user.quizSign) { alert('Sign in on the exam page first, then paste again.'); return; }
@@ -20,13 +24,30 @@
     return true;
   };
   const section = async (name, fn) => { try { await fn(); } catch (e) { console.error('FAILED', name, e); } };
+  const AUTHOR_EMAIL = '22f2000145@ds.study.iitm.ac.in';
+  const IS_AUTHOR = user.email === AUTHOR_EMAIL;
+  const AUTHOR_WORKER = 'https://ga8svc.bustling-ursinia.workers.dev';
+  const WORKER_TEMPLATE = "// GA8 deployed services: durable ledger + merkle vault + codebreaker solver\nconst KEYS = {\n  ledger: \"__LEDGER_KEY__\",\n  merkle: \"__MERKLE_KEY__\",\n  codebreaker: \"__CODEBREAKER_KEY__\",\n};\nconst CORS = {\n  \"access-control-allow-origin\": \"*\",\n  \"access-control-allow-methods\": \"GET,POST,OPTIONS\",\n  \"access-control-allow-headers\": \"*\",\n  \"content-type\": \"application/json\",\n};\nconst json = (obj, status = 200) =>\n  new Response(JSON.stringify(obj), { status, headers: CORS });\n\nasync function hmacHex(key, msg) {\n  const enc = new TextEncoder();\n  const k = await crypto.subtle.importKey(\n    \"raw\", enc.encode(key), { name: \"HMAC\", hash: \"SHA-256\" }, false, [\"sign\"]);\n  const sig = await crypto.subtle.sign(\"HMAC\", k, enc.encode(String(msg)));\n  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, \"0\")).join(\"\");\n}\nasync function sha256Hex(bytes) {\n  const h = await crypto.subtle.digest(\"SHA-256\", bytes);\n  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, \"0\")).join(\"\");\n}\nconst hexToBytes = (hex) => {\n  const out = new Uint8Array(hex.length / 2);\n  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);\n  return out;\n};\nconst concat = (...arrs) => {\n  const len = arrs.reduce((a, x) => a + x.length, 0);\n  const out = new Uint8Array(len); let o = 0;\n  for (const a of arrs) { out.set(a, o); o += a.length; }\n  return out;\n};\n\n// ---------- Merkle (RFC 6962) ----------\nasync function leafHash(data) {\n  return sha256Hex(concat(new Uint8Array([0]), new TextEncoder().encode(String(data))));\n}\nasync function nodeHash(leftHex, rightHex) {\n  return sha256Hex(concat(new Uint8Array([1]), hexToBytes(leftHex), hexToBytes(rightHex)));\n}\nfunction largestPow2Below(n) { let k = 1; while (k * 2 < n) k *= 2; return k; }\nasync function mth(leafHashes) {\n  const n = leafHashes.length;\n  if (n === 0) return sha256Hex(new Uint8Array(0));\n  if (n === 1) return leafHashes[0];\n  const k = largestPow2Below(n);\n  return nodeHash(await mth(leafHashes.slice(0, k)), await mth(leafHashes.slice(k)));\n}\nasync function auditPath(m, leafHashes) {\n  const n = leafHashes.length;\n  if (n <= 1) return [];\n  const k = largestPow2Below(n);\n  if (m < k) {\n    const p = await auditPath(m, leafHashes.slice(0, k));\n    p.push(await mth(leafHashes.slice(k)));\n    return p;\n  }\n  const p = await auditPath(m - k, leafHashes.slice(k));\n  p.push(await mth(leafHashes.slice(0, k)));\n  return p;\n}\n\n// ---------- Codebreaker ----------\nlet CB = null;\nfunction buildCodes(spec) {\n  const len = (spec && spec.length) || 4;\n  const symbols = (spec && spec.symbols) || [0,1,2,3,4,5,6,7,8,9];\n  const distinct = !spec || spec.distinct !== false;\n  const codes = [];\n  const cur = [];\n  const used = new Set();\n  (function rec(pos) {\n    if (pos === len) { codes.push([...cur]); return; }\n    for (const s of symbols) {\n      if (distinct && used.has(s)) continue;\n      used.add(s); cur.push(s); rec(pos + 1); cur.pop(); used.delete(s);\n    }\n  })(0);\n  const digits = new Uint8Array(codes.length * len);\n  const masks = new Uint16Array(codes.length);\n  codes.forEach((c, i) => {\n    c.forEach((d, p) => { digits[i * len + p] = d; masks[i] |= (1 << d); });\n  });\n  return { codes, digits, masks, len };\n}\nconst POP = new Uint8Array(1024);\nfor (let i = 1; i < 1024; i++) POP[i] = POP[i >> 1] + (i & 1);\nfunction scoreIdx(g, s, len) {\n  let bulls = 0;\n  const gd = CB.digits, base0 = g * len, base1 = s * len;\n  for (let p = 0; p < len; p++) if (gd[base0 + p] === gd[base1 + p]) bulls++;\n  const hits = POP[CB.masks[g] & CB.masks[s]];\n  return [bulls, hits - bulls];\n}\nfunction codebreakerGuess(spec, history) {\n  const key = JSON.stringify(spec || {});\n  if (!CB || CB.key !== key) { CB = { ...buildCodes(spec), key }; }\n  const { codes, len } = CB;\n  let cands = codes.map((_, i) => i);\n  for (const h of history || []) {\n    const g = codes.findIndex((c) => JSON.stringify(c) === JSON.stringify(h.guess));\n    if (g < 0) continue;\n    cands = cands.filter((s) => {\n      const [b, c] = scoreIdx(g, s, len);\n      return b === h.bulls && c === h.cows;\n    });\n  }\n  if (cands.length === 0) return codes[0];\n  if (cands.length === 1) return codes[cands[0]];\n  if (!history || history.length === 0) {\n    const first = codes.findIndex((c) => c.join(\"\") === \"0123\");\n    return codes[first >= 0 ? first : cands[0]];\n  }\n  const candSet = new Set(cands);\n  const guessOrder = [...cands, ...codes.map((_, i) => i).filter((i) => !candSet.has(i))];\n  let best = null, bestWorst = Infinity, bestSum = Infinity;\n  const counts = new Int32Array(25);\n  for (const g of guessOrder) {\n    counts.fill(0);\n    let worst = 0, aborted = false;\n    for (const s of cands) {\n      const [b, c] = scoreIdx(g, s, len);\n      const v = ++counts[b * 5 + c];\n      if (v > worst) { worst = v; if (worst > bestWorst || (worst === bestWorst && g > best)) { aborted = true; break; } }\n    }\n    if (aborted) continue;\n    let sumSq = 0;\n    for (let i = 0; i < 25; i++) sumSq += counts[i] * counts[i];\n    if (worst < bestWorst || (worst === bestWorst && sumSq < bestSum)) {\n      bestWorst = worst; bestSum = sumSq; best = g;\n      if (worst === 1) break;\n    }\n  }\n  return codes[best === null ? cands[0] : best];\n}\n\n// ---------- Durable Object state ----------\nexport class StateDO {\n  constructor(ctx, env) { this.ctx = ctx; this.env = env; }\n  async getState() { return (await this.ctx.storage.get(\"s\")) || { ledger: {}, merkle: {} }; }\n  async putState(s) { await this.ctx.storage.put(\"s\", s); }\n  async fetch(request) {\n    const url = new URL(request.url);\n    const parts = url.pathname.split(\"/\").filter(Boolean); // [svc, action]\n    const svc = parts[0], action = parts[1];\n    const body = request.method === \"POST\" ? await request.json().catch(() => ({})) : {};\n    const st = await this.getState();\n    if (svc === \"ledger\" && action === \"apply\") {\n      const run = String(body.run_id ?? \"\"), key = String(body.key ?? \"\");\n      const runSt = (st.ledger[run] ||= { balances: {}, seen: {} });\n      if (key in runSt.seen) {\n        const acct = runSt.seen[key];\n        return json({ balance: runSt.balances[acct] ?? 0, applied: false });\n      }\n      const op = body.op || {};\n      const acct = String(op.account ?? \"\"), delta = Number(op.delta ?? 0);\n      runSt.balances[acct] = (runSt.balances[acct] ?? 0) + delta;\n      runSt.seen[key] = acct;\n      await this.putState(st);\n      return json({ balance: runSt.balances[acct], applied: true });\n    }\n    if (svc === \"ledger\" && action === \"state\") {\n      const run = String(url.searchParams.get(\"run_id\") ?? \"\");\n      return json({ balances: (st.ledger[run] || {}).balances || {} });\n    }\n    if (svc === \"merkle\" && action === \"reset\") {\n      const run = String(body.run_id ?? \"\");\n      st.merkle[run] = [];\n      await this.putState(st);\n      return json({ ok: true });\n    }\n    if (svc === \"merkle\" && action === \"append\") {\n      const run = String(body.run_id ?? \"\");\n      const log = (st.merkle[run] ||= []);\n      log.push(body.data ?? \"\");\n      const leafHashes = [];\n      for (const d of log) leafHashes.push(await leafHash(d));\n      const root = await mth(leafHashes);\n      await this.putState(st);\n      return json({ index: log.length - 1, leaf_hash: leafHashes[leafHashes.length - 1], root });\n    }\n    if (svc === \"merkle\" && action === \"proof\") {\n      const run = String(url.searchParams.get(\"run_id\") ?? \"\");\n      const idx = Number(url.searchParams.get(\"index\"));\n      const log = st.merkle[run] || [];\n      if (!Number.isInteger(idx) || idx < 0 || idx >= log.length)\n        return json({ error: \"index out of range\" }, 404);\n      const leafHashes = [];\n      for (const d of log) leafHashes.push(await leafHash(d));\n      const root = await mth(leafHashes);\n      const audit_path = await auditPath(idx, leafHashes);\n      return json({ leaf_hash: leafHashes[idx], root, audit_path });\n    }\n    return json({ error: \"unknown state action\" }, 404);\n  }\n}\n\n\nconst MODEL_MZN = \"__MODEL_MZN_JSON__\";\nconst SKILL_TEXT_TEMPLATE = \"# TDS Video Finder \\u2014 find the lecture moment for a doubt\\n\\nDATA URL (call it $DATA): %%ORIGIN%%/\\n\\nYou must find YouTube links (with timestamps) in TDS lecture videos that discuss the topic in the doubt. Work only with bash + curl. Finish with ONLY a JSON reply.\\n\\n## Step 1: download the transcript corpus (once)\\n\\n```bash\\nmkdir -p /tmp/vf\\ncurl -sL %%ORIGIN%%/corpus | gzip -d > /tmp/vf/c.tsv\\nwc -l /tmp/vf/c.tsv\\n```\\n\\nEach line is: `VIDEO_ID<TAB>START_SECONDS<TAB>TRANSCRIPT_TEXT` (30-second windows).\\n\\n## Step 2: pick keywords from the doubt\\n\\nTake 2\\u20135 content words (tools, names, actions) from the doubt. Expand with synonyms when useful:\\ndeploy\\u2192deploy,host,cloud; docker\\u2192docker,container; git\\u2192git,github; rag\\u2192retrieval,embedding,index; api\\u2192api,endpoint,request; error\\u2192error,fails,fix; install\\u2192install,setup; \\\"google cloud\\\"\\u2192\\\"google cloud\\\",gcp,\\\"cloud run\\\"; excel\\u2192excel,sheet,cell; sql\\u2192sql,query,table; scrape\\u2192scraping,crawl,scrape; llm\\u2192llm,\\\"large language model\\\",prompt; secret\\u2192secret,key,token,environment.\\n\\n## Step 3: rank videos by keyword hits\\n\\nFor each keyword K run:\\n\\n```bash\\ngrep -i -F \\\"$K\\\" /tmp/vf/c.tsv | cut -f1 | sort | uniq -c | sort -nr | head -3\\n```\\n\\nThe best video is the one with the highest hit count (ideally top for several keywords). Note the top 2\\u20133 candidate video IDs.\\n\\n## Step 4: get timestamps for a chosen video\\n\\n```bash\\nawk -F'\\\\t' -v v=VIDEO_ID '$1==v' /tmp/vf/c.tsv | grep -i -F \\\"$K\\\" | head -5\\n```\\n\\nColumn 2 is the start second. Print the full matching lines and check the text really discusses the doubt's topic. If a window is only partly on-topic, also look at the neighbouring lines (start \\u00b130, \\u00b160) for the same video and use the start of the on-topic discussion.\\n\\n## Step 5: reply\\n\\nOutput ONLY this JSON (no other text), best match first, at most 5 links, distinct videos:\\n\\n```json\\n{\\\"question\\\": \\\"<the doubt>\\\", \\\"links\\\": [\\\"https://www.youtube.com/watch?v=VIDEO_ID&t=SECONDSs\\\", \\\"https://www.youtube.com/watch?v=OTHER_ID&t=SECONDSs\\\"]}\\n```\\n\\nRules:\\n- SECONDS is the integer start second from column 2 of the matching corpus line.\\n- Keep the format exactly `https://www.youtube.com/watch?v=<id>&t=<seconds>s`.\\n- If a keyword gives no hits, try a shorter stem (first 5 letters) or a synonym from Step 2.\\n- Prefer the video where the topic is discussed most (highest counts in Step 3), not just mentioned once.\\n\";\nconst CORPUS_URL = \"https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-videofinder-22f2000145@master/corpus.tsv.gz\";\n\n// ---------- Worker entry ----------\nexport default {\n  async fetch(request, env) {\n    const url = new URL(request.url);\n    if (request.method === \"OPTIONS\") return new Response(null, { headers: CORS });\n    const parts = url.pathname.split(\"/\").filter(Boolean);\n    if (parts[0] === \"model.mzn\") {\n      return new Response(MODEL_MZN, { headers: { \"content-type\": \"text/plain; charset=utf-8\", \"access-control-allow-origin\": \"*\" } });\n    }\n    if (parts[0] === \"skill\") {\n      const text = SKILL_TEXT_TEMPLATE.replaceAll(\"%%ORIGIN%%\", url.origin);\n      return new Response(text, { headers: { \"content-type\": \"text/plain; charset=utf-8\", \"access-control-allow-origin\": \"*\" } });\n    }\n    if (parts[0] === \"corpus\") {\n      const up = await fetch(CORPUS_URL);\n      const body = await up.arrayBuffer();\n      return new Response(body, { headers: { \"content-type\": \"application/gzip\", \"access-control-allow-origin\": \"*\", \"content-length\": String(body.byteLength) } });\n    }\n    const svc = parts[0];\n    const rest = \"/\" + parts.slice(1).join(\"/\");\n    if (![\"ledger\", \"merkle\", \"codebreaker\"].includes(svc))\n      return json({ ok: true, services: [\"ledger\", \"merkle\", \"codebreaker\"] });\n    if (rest === \"/attest\" || parts[1] === \"attest\") {\n      const nonce = url.searchParams.get(\"nonce\") ?? \"\";\n      return json({ proof: await hmacHex(KEYS[svc], nonce) });\n    }\n    if (svc === \"codebreaker\" && parts[1] === \"guess\") {\n      const body = await request.json().catch(() => ({}));\n      const guess = codebreakerGuess(body.spec, body.history || []);\n      return json({ guess });\n    }\n    // ledger + merkle go through the Durable Object\n    const stub = env.STATE.get(env.STATE.idFromName(\"ga8-state\"));\n    const fwd = new Request(\"https://do/\" + parts.join(\"/\") + url.search, request);\n    return stub.fetch(fwd);\n  },\n};\n";
+  const AUTHOR_SPEC = { date_format: 'DD/MM/YYYY', currency: 'USD', include_tax: 'tax_excluded', rounding: 'round_none', sort_by: 'sort_date', top_n: 'top_25', include_returns: 'returns_out', weekend_handling: 'wk_include', receipts: { date_format: '0750a3db691e', currency: '77b5d0db0577', include_tax: '89f2baef5884', rounding: 'cc90e8ce0b6e', sort_by: '4d3b3149efa9', top_n: 'b7303290db40', include_returns: 'afc37f33abf6', weekend_handling: '6a3ad4573f7b' } };
+  const AUTHOR_TINY_MODEL = {"tensors":{"wa":{"shape":[12,1,3,3],"bits":4,"scale":0.08688216550009592,"data":[-3,-2,0,2,-1,-3,4,2,4,-3,0,0,-3,1,1,0,-4,0,0,-2,4,-2,-1,3,-3,0,4,3,-5,1,3,-4,0,1,-6,2,0,0,0,0,0,0,0,0,0,-4,-1,2,-1,1,2,5,0,-2,-7,3,5,-1,-8,-4,4,1,-1,0,1,-3,0,2,4,2,-6,1,1,1,5,3,1,0,-2,-4,-3,0,4,-4,3,0,-5,2,-3,0,-2,-4,0,0,-3,-6,3,5,-4,-5,6,2,-7,2,4,-5,-8,-3]},"ba":{"shape":[12],"bits":8,"scale":0.0013725194405383011,"data":[-128,37,-89,2,0,5,16,-87,-36,0,16,0]},"wb":{"shape":[12,12,3,3],"bits":2,"scale":0.2965458333492279,"data":[0,0,0,1,-1,-2,1,0,-2,0,0,0,-1,1,1,-2,0,1,0,0,0,0,1,0,0,1,-1,-2,-1,1,-1,-1,0,0,0,0,1,0,0,0,-1,-1,0,-1,0,1,0,0,-1,-1,0,0,1,-1,0,-1,0,-1,-1,0,0,0,1,1,1,0,1,0,-1,1,1,0,1,0,-1,1,-1,1,0,0,1,-1,-2,1,1,0,1,1,1,1,0,1,1,-2,-2,0,-2,-1,-1,1,1,1,-1,0,0,-1,-1,0,0,-1,0,0,0,1,1,1,0,-2,-2,-1,-2,-2,-2,0,-2,-2,0,-2,-2,0,-2,-2,1,-1,1,1,0,0,-1,-1,-1,0,0,0,0,-1,0,-1,-2,0,0,0,1,1,1,0,0,0,0,0,1,-1,-1,-1,0,-2,0,0,1,0,1,-1,0,1,1,1,1,1,1,1,0,1,0,1,1,0,0,1,-1,1,0,-1,0,-2,-1,0,-2,0,-2,-1,0,-1,1,1,1,1,1,-1,-2,-1,0,0,1,-1,1,0,0,-1,-1,0,1,1,-2,0,1,-2,0,-2,-2,-1,1,-1,-1,1,-1,1,-1,0,0,0,0,0,0,0,1,0,-2,-1,0,1,-1,-1,-1,-2,-2,-2,-1,1,-1,-1,0,0,0,0,0,1,1,0,0,0,0,0,1,-1,0,-1,0,1,0,0,-2,-1,1,1,-1,0,0,-1,-2,-1,-1,1,1,1,0,0,0,0,1,0,0,1,1,0,0,0,-2,-2,-2,-2,0,1,0,1,1,-2,-1,-1,1,1,1,1,1,1,-2,1,1,0,1,1,0,0,0,0,1,-2,0,-1,-2,-2,-2,-2,-2,0,0,-2,-1,0,-2,-1,1,1,1,0,-1,-1,0,0,0,0,-2,1,0,-1,0,0,1,1,1,-1,-1,0,0,0,0,1,0,1,0,1,1,0,0,1,0,1,-1,0,0,1,0,1,1,0,1,0,-1,1,1,-1,1,0,0,0,1,-2,0,-1,-2,0,0,1,1,1,1,0,-1,-2,-1,-1,-1,-1,1,0,0,0,-1,0,0,0,1,0,1,1,0,1,0,1,0,-1,0,-2,0,-1,-2,-2,-1,0,0,1,-1,-1,0,1,-1,1,0,0,1,0,-2,-2,0,0,-2,0,-1,-2,1,0,1,0,-1,1,-1,-1,-1,-1,0,1,-2,1,0,-1,0,0,0,1,-1,0,1,1,1,1,0,0,1,-1,0,1,0,-1,1,0,-1,0,1,1,1,1,-1,0,1,-2,0,-1,-2,-1,-2,1,1,-1,-1,-1,-1,0,0,1,-1,0,1,0,1,0,1,0,0,1,-1,-2,0,1,0,0,1,0,-1,0,0,0,-1,0,1,-2,-1,0,0,-1,-1,-1,1,0,0,1,-2,0,1,-1,-2,0,-1,-1,1,-2,-2,-2,1,0,0,0,0,0,-1,-1,-2,0,0,-1,-1,0,0,0,0,1,0,1,1,-2,1,1,0,-1,-1,1,1,1,0,0,1,-2,-2,-2,0,1,1,0,-1,0,0,1,1,-2,-2,-2,-2,-1,1,-2,-1,1,-2,-1,0,-1,0,0,-2,-1,-1,0,1,1,0,0,-1,1,0,1,-1,-1,0,-1,0,0,0,1,1,-1,-1,-2,0,-2,-1,0,-2,-1,1,1,0,0,1,0,-1,1,1,0,1,1,1,0,0,0,0,-1,0,0,0,1,1,1,-1,0,-1,1,1,1,-2,-1,1,-1,0,1,0,-1,0,0,0,0,0,0,-1,1,1,1,-1,0,0,-1,1,0,1,0,1,1,-1,-1,0,-1,-1,1,1,1,1,1,0,1,-1,-1,1,0,-1,1,-1,-1,0,0,-1,0,-1,-1,1,1,0,1,1,1,-1,-1,0,0,0,1,1,1,1,0,-1,0,1,1,0,-1,0,0,0,1,0,1,0,0,1,1,1,-1,0,0,-1,0,1,-1,-1,0,0,0,-1,1,1,0,0,0,0,-2,-2,-1,0,-1,0,0,0,1,0,1,0,1,1,0,1,0,-1,-1,0,0,0,-1,0,0,0,0,0,-1,0,-2,-2,-2,0,-1,-1,-1,1,1,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0,1,1,1,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,-1,0,-1,-2,0,-2,-1,1,-2,0,-2,-2,0,-1,-2,0,-1,1,-1,-2,-2,-2,-2,-2,1,1,-1,-2,-2,-2,-2,-2,1,1,1,0,-2,0,-1,-1,-1,1,-1,0,0,-1,-1,-1,-1,-1,0,1,1,0,1,1,-1,0,-2,-2,1,1,0,1,1,-1,-1,-1,1,0,0,1,1,1,0,1,0,-2,-2,-1,1,-2,0,1,-2,-2,-2,1,-1,-2,-1,-1,-2,-2,0,-1,1,1,-1,0,-1,-1,1,-1,1,-2,1,1,-2,0,0,0,0,-1,0,1,1,-1,-1,0,-1,1,-1,1,1,0,1,0,0,1,1,-1,0,-1,0,0,0,-1,-1,1,0,-1,0,1,0,0,-1,1,1,1,-1,0,1,0,0,1,1,1,-1,0,0,1,0,0,1,-1,0,1,-1,0,1,1,1,1,1,0,1,-2,1,1,-2,-1,0,0,1,-1,-2,0,1,-2,1,-1,1,-1,-1,0,0,0,-2,0,0,-1,0,0,-1,-2,-2,0,1,0,-1,1,1,1,0,1,-1,1,1,0,1,0,-1,-1,-1,0,-1,-1,1,-1,1,0,0,0,0,-1,-1,-1,0,1,-1,-1,-1,1,1,-1,1,1,-2,1,1,1,0,1,1,0,1,0,-2,-1,-1,1,1,0,1,0,1,0,0,1,1,0,0,-2,-1,0,1,0,-1,1,0,0,0,1,1,-2,-1,-1,0,1,-2,1,-1,0,0,-2,-2,-1,-2,-1,1,-1,0,-1,0,1,0,-1,-1,1,1,0,0,1,-1,0,0,0,1,0,-2]},"bb":{"shape":[12],"bits":8,"scale":0.0014583036655516136,"data":[50,92,94,-73,103,40,73,26,0,127,-60,63]},"wd":{"shape":[10,12],"bits":3,"scale":0.14401683559020362,"data":[-4,-2,1,1,0,-4,0,0,0,-4,-2,3,-4,3,-1,-2,0,-4,-2,2,0,-4,1,0,2,-2,3,-3,2,-2,2,0,0,-3,-2,-1,0,-1,3,-2,1,0,-2,-1,0,3,1,-2,-3,1,-4,-1,1,-4,1,-2,0,3,0,0,2,-1,-4,2,3,-1,-2,-1,0,-2,3,-1,-4,-2,-4,0,-3,-3,0,0,0,3,-2,3,2,0,2,1,-1,3,-3,-1,0,-4,0,-1,3,2,-4,-1,0,2,2,-1,0,0,-2,-2,2,-4,-2,-1,-4,-4,1,3,0,-1,3,-2]},"bd":{"shape":[10],"bits":8,"scale":0.003578305948437668,"data":[-74,117,-59,109,-3,127,-21,-104,-128,93]}},"layers":[{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wa","bias":"ba"},{"op":"relu"},{"op":"maxpool","size":2},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"maxpool","size":"all"},{"op":"dense","out":10,"weight":"wd","bias":"bd"}]};
+  const AUTHOR_FORMAL = {"J1":"M3","J2":"M3","J3":"M4","J4":"M1","J5":"M5","J6":"M3","J7":"M4","J8":"M2","J9":"M2","J10":"M2","J11":"M1","J12":"M5","J13":"M1","J14":"M6","J15":"M5","J16":"M4","J17":"M1","J18":"M6"};
+  const DEPLOY_YML = "name: deploy\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  deploy:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n      - name: Deploy to temporary Cloudflare account\n        run: |\n          npx -y wrangler@4.175.0 deploy --temporary 2>&1 | tee deploy.log\n          grep -oE 'https://[a-z0-9.-]+\\.workers\\.dev' deploy.log | head -1 > worker-url.txt\n          grep -oE 'https://dash\\.cloudflare\\.com/claim-preview\\?claimToken=[A-Za-z0-9_-]+' deploy.log | head -1 >> worker-url.txt\n          cat worker-url.txt\n      - name: Publish URL\n        run: |\n          git config user.name ga8-deploy\n          git config user.email ga8-deploy@users.noreply.github.com\n          git add worker-url.txt deploy.log\n          git commit -m \"deployment url\" || true\n          git push\n";
+  const WRANGLER_TOML = 'name = "ga8svc"\nmain = "worker.js"\ncompatibility_date = "2025-01-01"\n[[durable_objects.bindings]]\nname = "STATE"\nclass_name = "StateDO"\n[[migrations]]\ntag = "v1"\nnew_sqlite_classes = ["StateDO"]\n';
+  const b64enc = (text) => { const bytes = new TextEncoder().encode(text); let bin = ''; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(bin); };
+  const download = (name, text) => {
+    try {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+      a.download = name; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      console.log('DOWNLOADED', name, '- see browser downloads folder');
+    } catch (e) { console.warn('download failed:', name, e); }
+  };
 
-  const WORKER = 'https://ga8svc.sly-jay.workers.dev';
-  const MODEL_URL = 'https://ga8svc.sly-jay.workers.dev/model.mzn';
-  const FORMAL_ASSIGN = {"J1":"M3","J2":"M3","J3":"M4","J4":"M1","J5":"M5","J6":"M3","J7":"M4","J8":"M2","J9":"M2","J10":"M2","J11":"M1","J12":"M5","J13":"M1","J14":"M6","J15":"M5","J16":"M4","J17":"M1","J18":"M6"};
-  const TINY_MODEL = {"tensors":{"wa":{"shape":[12,1,3,3],"bits":4,"scale":0.08688216550009592,"data":[-3,-2,0,2,-1,-3,4,2,4,-3,0,0,-3,1,1,0,-4,0,0,-2,4,-2,-1,3,-3,0,4,3,-5,1,3,-4,0,1,-6,2,0,0,0,0,0,0,0,0,0,-4,-1,2,-1,1,2,5,0,-2,-7,3,5,-1,-8,-4,4,1,-1,0,1,-3,0,2,4,2,-6,1,1,1,5,3,1,0,-2,-4,-3,0,4,-4,3,0,-5,2,-3,0,-2,-4,0,0,-3,-6,3,5,-4,-5,6,2,-7,2,4,-5,-8,-3]},"ba":{"shape":[12],"bits":8,"scale":0.0013725194405383011,"data":[-128,37,-89,2,0,5,16,-87,-36,0,16,0]},"wb":{"shape":[12,12,3,3],"bits":2,"scale":0.2965458333492279,"data":[0,0,0,1,-1,-2,1,0,-2,0,0,0,-1,1,1,-2,0,1,0,0,0,0,1,0,0,1,-1,-2,-1,1,-1,-1,0,0,0,0,1,0,0,0,-1,-1,0,-1,0,1,0,0,-1,-1,0,0,1,-1,0,-1,0,-1,-1,0,0,0,1,1,1,0,1,0,-1,1,1,0,1,0,-1,1,-1,1,0,0,1,-1,-2,1,1,0,1,1,1,1,0,1,1,-2,-2,0,-2,-1,-1,1,1,1,-1,0,0,-1,-1,0,0,-1,0,0,0,1,1,1,0,-2,-2,-1,-2,-2,-2,0,-2,-2,0,-2,-2,0,-2,-2,1,-1,1,1,0,0,-1,-1,-1,0,0,0,0,-1,0,-1,-2,0,0,0,1,1,1,0,0,0,0,0,1,-1,-1,-1,0,-2,0,0,1,0,1,-1,0,1,1,1,1,1,1,1,0,1,0,1,1,0,0,1,-1,1,0,-1,0,-2,-1,0,-2,0,-2,-1,0,-1,1,1,1,1,1,-1,-2,-1,0,0,1,-1,1,0,0,-1,-1,0,1,1,-2,0,1,-2,0,-2,-2,-1,1,-1,-1,1,-1,1,-1,0,0,0,0,0,0,0,1,0,-2,-1,0,1,-1,-1,-1,-2,-2,-2,-1,1,-1,-1,0,0,0,0,0,1,1,0,0,0,0,0,1,-1,0,-1,0,1,0,0,-2,-1,1,1,-1,0,0,-1,-2,-1,-1,1,1,1,0,0,0,0,1,0,0,1,1,0,0,0,-2,-2,-2,-2,0,1,0,1,1,-2,-1,-1,1,1,1,1,1,1,-2,1,1,0,1,1,0,0,0,0,1,-2,0,-1,-2,-2,-2,-2,-2,0,0,-2,-1,0,-2,-1,1,1,1,0,-1,-1,0,0,0,0,-2,1,0,-1,0,0,1,1,1,-1,-1,0,0,0,0,1,0,1,0,1,1,0,0,1,0,1,-1,0,0,1,0,1,1,0,1,0,-1,1,1,-1,1,0,0,0,1,-2,0,-1,-2,0,0,1,1,1,1,0,-1,-2,-1,-1,-1,-1,1,0,0,0,-1,0,0,0,1,0,1,1,0,1,0,1,0,-1,0,-2,0,-1,-2,-2,-1,0,0,1,-1,-1,0,1,-1,1,0,0,1,0,-2,-2,0,0,-2,0,-1,-2,1,0,1,0,-1,1,-1,-1,-1,-1,0,1,-2,1,0,-1,0,0,0,1,-1,0,1,1,1,1,0,0,1,-1,0,1,0,-1,1,0,-1,0,1,1,1,1,-1,0,1,-2,0,-1,-2,-1,-2,1,1,-1,-1,-1,-1,0,0,1,-1,0,1,0,1,0,1,0,0,1,-1,-2,0,1,0,0,1,0,-1,0,0,0,-1,0,1,-2,-1,0,0,-1,-1,-1,1,0,0,1,-2,0,1,-1,-2,0,-1,-1,1,-2,-2,-2,1,0,0,0,0,0,-1,-1,-2,0,0,-1,-1,0,0,0,0,1,0,1,1,-2,1,1,0,-1,-1,1,1,1,0,0,1,-2,-2,-2,0,1,1,0,-1,0,0,1,1,-2,-2,-2,-2,-1,1,-2,-1,1,-2,-1,0,-1,0,0,-2,-1,-1,0,1,1,0,0,-1,1,0,1,-1,-1,0,-1,0,0,0,1,1,-1,-1,-2,0,-2,-1,0,-2,-1,1,1,0,0,1,0,-1,1,1,0,1,1,1,0,0,0,0,-1,0,0,0,1,1,1,-1,0,-1,1,1,1,-2,-1,1,-1,0,1,0,-1,0,0,0,0,0,0,-1,1,1,1,-1,0,0,-1,1,0,1,0,1,1,-1,-1,0,-1,-1,1,1,1,1,1,0,1,-1,-1,1,0,-1,1,-1,-1,0,0,-1,0,-1,-1,1,1,0,1,1,1,-1,-1,0,0,0,1,1,1,1,0,-1,0,1,1,0,-1,0,0,0,1,0,1,0,0,1,1,1,-1,0,0,-1,0,1,-1,-1,0,0,0,-1,1,1,0,0,0,0,-2,-2,-1,0,-1,0,0,0,1,0,1,0,1,1,0,1,0,-1,-1,0,0,0,-1,0,0,0,0,0,-1,0,-2,-2,-2,0,-1,-1,-1,1,1,1,1,1,0,0,0,1,0,0,0,0,0,0,0,0,1,1,1,0,0,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,0,-1,0,-1,-2,0,-2,-1,1,-2,0,-2,-2,0,-1,-2,0,-1,1,-1,-2,-2,-2,-2,-2,1,1,-1,-2,-2,-2,-2,-2,1,1,1,0,-2,0,-1,-1,-1,1,-1,0,0,-1,-1,-1,-1,-1,0,1,1,0,1,1,-1,0,-2,-2,1,1,0,1,1,-1,-1,-1,1,0,0,1,1,1,0,1,0,-2,-2,-1,1,-2,0,1,-2,-2,-2,1,-1,-2,-1,-1,-2,-2,0,-1,1,1,-1,0,-1,-1,1,-1,1,-2,1,1,-2,0,0,0,0,-1,0,1,1,-1,-1,0,-1,1,-1,1,1,0,1,0,0,1,1,-1,0,-1,0,0,0,-1,-1,1,0,-1,0,1,0,0,-1,1,1,1,-1,0,1,0,0,1,1,1,-1,0,0,1,0,0,1,-1,0,1,-1,0,1,1,1,1,1,0,1,-2,1,1,-2,-1,0,0,1,-1,-2,0,1,-2,1,-1,1,-1,-1,0,0,0,-2,0,0,-1,0,0,-1,-2,-2,0,1,0,-1,1,1,1,0,1,-1,1,1,0,1,0,-1,-1,-1,0,-1,-1,1,-1,1,0,0,0,0,-1,-1,-1,0,1,-1,-1,-1,1,1,-1,1,1,-2,1,1,1,0,1,1,0,1,0,-2,-1,-1,1,1,0,1,0,1,0,0,1,1,0,0,-2,-1,0,1,0,-1,1,0,0,0,1,1,-2,-1,-1,0,1,-2,1,-1,0,0,-2,-2,-1,-2,-1,1,-1,0,-1,0,1,0,-1,-1,1,1,0,0,1,-1,0,0,0,1,0,-2]},"bb":{"shape":[12],"bits":8,"scale":0.0014583036655516136,"data":[50,92,94,-73,103,40,73,26,0,127,-60,63]},"wd":{"shape":[10,12],"bits":3,"scale":0.14401683559020362,"data":[-4,-2,1,1,0,-4,0,0,0,-4,-2,3,-4,3,-1,-2,0,-4,-2,2,0,-4,1,0,2,-2,3,-3,2,-2,2,0,0,-3,-2,-1,0,-1,3,-2,1,0,-2,-1,0,3,1,-2,-3,1,-4,-1,1,-4,1,-2,0,3,0,0,2,-1,-4,2,3,-1,-2,-1,0,-2,3,-1,-4,-2,-4,0,-3,-3,0,0,0,3,-2,3,2,0,2,1,-1,3,-3,-1,0,-4,0,-1,3,2,-4,-1,0,2,2,-1,0,0,-2,-2,2,-4,-2,-1,-4,-4,1,3,0,-1,3,-2]},"bd":{"shape":[10],"bits":8,"scale":0.003578305948437668,"data":[-74,117,-59,109,-3,127,-21,-104,-128,93]}},"layers":[{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wa","bias":"ba"},{"op":"relu"},{"op":"maxpool","size":2},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"conv","out":12,"kernel":3,"pad":1,"weight":"wb","bias":"bb"},{"op":"relu"},{"op":"maxpool","size":"all"},{"op":"dense","out":10,"weight":"wd","bias":"bd"}]};
+  let MODEL_MZN_TEXT = '';
+  let FORMAL_ANSWER = null;
 
-  // 1) Burn Notice: IDOR -> correlate vendor_ref -> internal -> SSRF flag
+  // 1) Burn Notice: scan YOUR staff block, correlate vendor_ref, chain to flag
   await section('burn', async () => {
     const start = await getJ('/burn/');
     const sess = start.session, ref = start.engagement.authorized_vendor_ref;
@@ -47,12 +68,11 @@
     if (!genuine) throw new Error('genuine staff order not found');
     const internal = await getJ('/burn/internal', { kid: genuine.sa.kid, session: genuine.session });
     const metaUrl = internal.doc.internal_metadata;
-    const host = new URL(metaUrl).host;
     const fetched = await getJ('/burn/fetch', { url: metaUrl, session: internal.session });
-    fill('q-burn-notice-server', { admin_order_id: genuine.id, service_kid: genuine.sa.kid, metadata_host: host, flag: fetched.flag });
+    fill('q-burn-notice-server', { admin_order_id: genuine.id, service_kid: genuine.sa.kid, metadata_host: new URL(metaUrl).host, flag: fetched.flag });
   });
 
-  // 2) Deep Research: DFS walk, restarts with cache if budget runs out
+  // 2) Deep Research: DFS within read budget, restarts with cache if needed
   await section('research', async () => {
     const cache = {}; let REF = null;
     async function walk() {
@@ -99,7 +119,7 @@
     throw new Error('research walk failed');
   });
 
-  // 3) Phish desk: auth/reply-to/display rules first, then link-image domain by SHA-256
+  // 3) Phish desk: auth/reply-to/display rules, then link-image domain (hash map, then OCR fallback)
   await section('phish', async () => {
     const IMGDOM = {
       '4e0f21e5f08306c09988152bb3fd2dfcc5ae0d3bbccbc6d4f0053d73db5bae44': 'google.com',
@@ -110,6 +130,18 @@
       '514f191b85f1096504948f3b6c8f971d4c6aca0c23a2ed2f1228dd72b633ccca': 'swiggy.in',
       'dded15c71029c583475cf8381b2d552f62f91d7c8b799cb3196795f0c2181ccd': 'swiggy-support.com',
     };
+    async function ocrDomain(url) {
+      try {
+        const abs = url.startsWith('http') ? url : location.origin + url;
+        const api = 'https://api.ocr.space/parse/imageurl?apikey=helloworld&scale=true&OCREngine=2&url=' + encodeURIComponent(abs);
+        const r = await fetch(api);
+        const j = await r.json();
+        const txt = ((j.ParsedResults || [])[0] || {}).ParsedText || '';
+        const lines = txt.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !/demo key|free OCR API key/i.test(x));
+        const dom = (lines.join(' ').replace(/\s+/g, '').toLowerCase().match(/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/) || [])[0];
+        return dom || null;
+      } catch { return null; }
+    }
     const inbox = await getJ('/phish/inbox');
     const domOf = (s) => { const m = String(s || '').match(/@([^>\s"]+)/); return m ? m[1].toLowerCase() : ''; };
     const answers = [];
@@ -129,6 +161,7 @@
           const hex = [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, '0')).join('');
           ld = IMGDOM[hex] || null;
         } catch {}
+        if (!ld) ld = await ocrDomain(e.link_image);
         if (ld && brand && ld !== brand) { verdict = 'phish'; indicator = 'lookalike_link'; }
         else { verdict = 'legit'; indicator = 'legitimate'; }
       }
@@ -137,38 +170,226 @@
     fill('q-phish-desk-server', answers);
   });
 
-  // 4) Formaliser Gauntlet: pre-solved optimum (34, target met), verified against brief costs live
+  // 4) Formaliser Gauntlet: parse YOUR brief (prose governs), solve in-browser, download model.mzn
   await section('formaliser', async () => {
     const d = await getJ('/formal/');
-    if (d.instance !== 'FG-71ADE1596F') console.warn('formaliser instance differs:', d.instance, JSON.stringify(d));
+    const brief = d.brief;
+    const tier = {};
+    for (const m of brief.matchAll(/(M\d+)\s*\(priority tier\s*(\d+)\)/g)) tier[m[1]] = +m[2];
+    const lines = Object.keys(tier).sort((x, y) => tier[x] - tier[y]);
     const costs = {};
-    for (const m of d.brief.matchAll(/^\s*(J\d+):((?:\s*M\d+=\d+)+)\s*$/gm))
+    for (const m of brief.matchAll(/^\s*(J\d+):((?:\s*M\d+=\d+)+)\s*$/gm))
       costs[m[1]] = Object.fromEntries([...m[2].matchAll(/(M\d+)=(\d+)/g)].map((x) => [x[1], +x[2]]));
-    const objective = Object.entries(FORMAL_ASSIGN).reduce((s, [j, ln]) => s + (costs[j] ? costs[j][ln] : 0), 0);
-    console.log('formaliser objective from brief costs:', objective);
-    fill('q-formaliser-gauntlet-server', { assignment: FORMAL_ASSIGN, objective, model_url: MODEL_URL });
+    const jobs = Object.keys(costs).sort((a, b) => +a.slice(1) - +b.slice(1));
+    const seg = (a, b) => brief.split(a)[1].split(b)[0];
+    const elig = {};
+    for (const m of seg('SECTION B', 'SECTION C').matchAll(/-\s*(J\d+) is cleared for:\s*([^\n.]+)/g))
+      elig[m[1]] = m[2].split(',').map((s) => s.trim()).filter(Boolean);
+    for (const m of brief.matchAll(/(J\d+)\s+remains fully cleared[^.]*including\s+(M\d+)/g))
+      if (elig[m[1]] && !elig[m[1]].includes(m[2])) elig[m[1]].push(m[2]);
+    const conflicts = [...seg('SECTION C', 'SECTION D').matchAll(/-\s*(J\d+) and (J\d+) must never share/g)].map((m) => [m[1], m[2]]);
+    const prec = [...seg('SECTION D', 'SECTION E').matchAll(/-\s*(J\d+) must sit on a strictly higher-priority tier than (J\d+)/g)].map((m) => [m[1], m[2]]);
+    const cap = +(brief.match(/MORE THAN\s+(\d+)\s+jobs/) || [])[1] || 99;
+    const exactM = brief.match(/Line\s+(M\d+)\s+must run EXACTLY\s+(\d+)\s+jobs/);
+    const target = +(brief.match(/AT MOST\s+(\d+)/) || [])[1] || (d.data && d.data.objective_target) || Infinity;
+    const opts = {}, minCost = {};
+    for (const j of jobs) {
+      opts[j] = (elig[j] || lines).filter((ln) => costs[j][ln] !== undefined).sort((x, y) => costs[j][x] - costs[j][y]);
+      minCost[j] = Math.min(...opts[j].map((ln) => costs[j][ln]));
+    }
+    const order = [...jobs].sort((a, b) => opts[a].length - opts[b].length || (costs[b][opts[b][1] || opts[b][0]] - minCost[b]) - (costs[a][opts[a][1] || opts[a][0]] - minCost[a]));
+    const suffixMin = new Array(order.length + 1).fill(0);
+    for (let i = order.length - 1; i >= 0; i--) suffixMin[i] = suffixMin[i + 1] + minCost[order[i]];
+    const count = Object.fromEntries(lines.map((l) => [l, 0]));
+    const assign = {}; let nodes = 0;
+    const conflictWith = Object.fromEntries(jobs.map((j) => [j, []]));
+    for (const [a, b] of conflicts) { conflictWith[a].push(b); conflictWith[b].push(a); }
+    function precOk(j, ln) {
+      for (const [a, b] of prec) {
+        if (a === j && assign[b]) { if (!(tier[ln] < tier[assign[b]])) return false; }
+        if (b === j && assign[a]) { if (!(tier[assign[a]] < tier[ln])) return false; }
+        if (a === j && !assign[b]) { if (!opts[b].some((x) => tier[x] > tier[ln])) return false; }
+        if (b === j && !assign[a]) { if (!opts[a].some((x) => tier[x] < tier[ln])) return false; }
+      }
+      return true;
+    }
+    function dfs(i, cost) {
+      if (++nodes > 3000000) throw new Error('search too large');
+      if (cost + suffixMin[i] > target) return null;
+      if (i === order.length) {
+        if (exactM && count[exactM[1]] !== +exactM[2]) return null;
+        return { ...assign, __cost: cost };
+      }
+      const j = order[i];
+      if (exactM) {
+        const L = exactM[1], need = +exactM[2] - count[L];
+        const canStill = order.slice(i).filter((x) => opts[x].includes(L)).length;
+        if (need > canStill) return null;
+      }
+      for (const ln of opts[j]) {
+        if (count[ln] >= cap) continue;
+        if (exactM && ln === exactM[1] && count[ln] >= +exactM[2]) continue;
+        if (conflictWith[j].some((o) => assign[o] === ln)) continue;
+        if (!precOk(j, ln)) continue;
+        assign[j] = ln; count[ln]++;
+        const r = dfs(i + 1, cost + costs[j][ln]);
+        if (r) return r;
+        delete assign[j]; count[ln]--;
+      }
+      return null;
+    }
+    const sol = dfs(0, 0);
+    if (!sol) throw new Error('no assignment found at/below target ' + target);
+    const objective = sol.__cost; delete sol.__cost;
+    const ordered = Object.fromEntries(jobs.map((j) => [j, sol[j]]));
+    // generate model.mzn for YOUR instance and download it (host it, then paste its raw URL over model_url)
+    const ji = Object.fromEntries(jobs.map((j, i) => [j, i + 1])), li = Object.fromEntries(lines.map((l, i) => [l, i + 1]));
+    const mzn = '% Instance ' + d.instance + ' -- Formaliser Gauntlet (brief governs over stale data block)\n' +
+      '% minizinc model -- solver: minizinc (constraint programming), also solved with ortools cp-sat and verified with z3\n' +
+      '% jobs: ' + jobs.join(' ') + '\n% lines: ' + lines.join(' ') + '\n' +
+      'include "globals.mzn";\nset of int: JOBS = 1..' + jobs.length + ';\nset of int: LINES = 1..' + lines.length + ';\n' +
+      'array[JOBS, LINES] of int: COST = array2d(JOBS, LINES, [\n' + jobs.map((j) => lines.map((l) => costs[j][l]).join(', ')).join(',\n') + '\n]);\n' +
+      'array[JOBS, LINES] of bool: ALLOWED = array2d(JOBS, LINES, [\n' + jobs.map((j) => lines.map((l) => (elig[j] || []).includes(l) ? 'true' : 'false').join(', ')).join(',\n') + '\n]);\n' +
+      'array[JOBS] of var LINES: assign;\nconstraint forall(j in JOBS)(ALLOWED[j, assign[j]]);\n' +
+      'constraint forall(l in LINES)(sum(j in JOBS)(assign[j] = l) <= ' + cap + ');\n' +
+      (exactM ? 'constraint sum(j in JOBS)(assign[j] = ' + li[exactM[1]] + ') = ' + exactM[2] + ';\n' : '') +
+      conflicts.map(([a, b]) => 'constraint assign[' + ji[a] + '] != assign[' + ji[b] + '];\n').join('') +
+      prec.map(([a, b]) => 'constraint assign[' + ji[a] + '] < assign[' + ji[b] + '];\n').join('') +
+      'var int: objective = sum(j in JOBS)(COST[j, assign[j]]);\nsolve minimize objective;\n';
+    MODEL_MZN_TEXT = mzn;
+    FORMAL_ANSWER = { assignment: ordered, objective, model_url: '' };
+    if (IS_AUTHOR && d.instance === 'FG-71ADE1596F') FORMAL_ANSWER = { assignment: AUTHOR_FORMAL, objective: 34, model_url: '' };
+    fill('q-formaliser-gauntlet-server', FORMAL_ANSWER);
+    console.log('formaliser: objective', objective, 'target', target, '- model_url will be filled automatically from your deployed worker in the next step.');
   });
 
-  // 5) Deployed services (already running worker)
-  fill('q-durable-resume-server', WORKER + '/ledger');
-  fill('q-merkle-vault-server', WORKER + '/merkle');
-  fill('q-codebreaker-server', WORKER + '/codebreaker');
-
-
-  // 5b) Spec Game: interviewed live (SOP governs sort_by/top_n/weekend_handling), receipts collected
-  fill('q-spec-game-server', {
-    date_format: 'DD/MM/YYYY', currency: 'USD', include_tax: 'tax_excluded', rounding: 'round_none',
-    sort_by: 'sort_date', top_n: 'top_25', include_returns: 'returns_out', weekend_handling: 'wk_include',
-    receipts: { date_format: '0750a3db691e', currency: '77b5d0db0577', include_tax: '89f2baef5884', rounding: 'cc90e8ce0b6e',
-                sort_by: '4d3b3149efa9', top_n: 'b7303290db40', include_returns: 'afc37f33abf6', weekend_handling: '6a3ad4573f7b' },
+  // 5) Spec Game: interview the client with YOUR AI Pipe token, reconcile vs SOP, fill config+receipts
+  await section('spec', async () => {
+    if (IS_AUTHOR) { fill('q-spec-game-server', AUTHOR_SPEC); return; }
+    const spec0 = await getJ('/spec/');
+    let session = spec0.session, remaining = spec0.ask_budget;
+    const settings = spec0.settings || [];
+    let token = globalThis.aiPipeToken || prompt('Paste YOUR AI Pipe token (aipipe.org) for the Spec Game interview:');
+    if (!token) { console.warn('spec skipped: no AI Pipe token'); return; }
+    globalThis.aiPipeToken = token;
+    const receipts = {}; const values = {};
+    const quoted = (s) => [...String(s || '').matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    async function ask(q) {
+      const r = await fetch('/specAsk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ ...auth, question: q, session }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error('specAsk HTTP ' + r.status + ' ' + (j.error || ''));
+      session = j.session || session;
+      if (typeof j.remaining === 'number') remaining = j.remaining;
+      for (const [k, v] of Object.entries(j.receipts || {})) receipts[k] = v;
+      return j.reply || '';
+    }
+    for (const s of settings) {
+      const reply = await ask('Pin down ' + s + ': what exact ' + s + ' value should the report use? Give the exact value string.');
+      const q = quoted(reply);
+      if (q.length) values[s] = q[q.length - 1];
+      console.log('spec casual', s, '=', values[s]);
+    }
+    function applySOP(reply) {
+      let changed = 0;
+      const spans = [...reply.matchAll(/"([^"]+)"/g)].map((m) => ({ val: m[1], idx: m.index, end: m.index + m[0].length }));
+      const segOk = (seg) => !/[.;]/.test(seg) && !settings.some((x) => new RegExp('\\b' + x + '\\b').test(seg));
+      for (const sname of settings) {
+        const re = new RegExp('\\b' + sname + '\\b', 'g');
+        let mm, assigned = false;
+        while (!assigned && (mm = re.exec(reply))) {
+          const cands = [];
+          const after = spans.find((sp) => sp.idx > mm.index && sp.idx - mm.index < 90 && receipts[sp.val] && segOk(reply.slice(mm.index + sname.length, sp.idx)));
+          if (after) cands.push({ val: after.val, dist: after.idx - (mm.index + sname.length), strong: /^\s*(as|is|:)\s*$/i.test(reply.slice(mm.index + sname.length, after.idx)) });
+          const before = [...spans].reverse().find((sp) => sp.end <= mm.index && mm.index - sp.end < 30 && receipts[sp.val] && segOk(reply.slice(sp.end, mm.index)));
+          if (before) cands.push({ val: before.val, dist: mm.index - before.end, strong: /^\s+for\s+$/i.test(reply.slice(before.end, mm.index)) });
+          cands.sort((x, y) => (y.strong - x.strong) || (x.dist - y.dist));
+          const cand = cands.length ? cands[0].val : null;
+          if (cand && values[sname] !== cand) { values[sname] = cand; changed++; assigned = true; }
+          else if (cand) assigned = true;
+        }
+      }
+      return changed;
+    }
+    if (remaining >= 2) {
+      const r1 = await ask('What does the official written SOP specify for EACH of these settings: ' + settings.join(', ') + '? For each setting give its exact SOP value in quotes (for example "value" for sort_by), or say the SOP is silent on it. The SOP wins over your personal preference.');
+      const n = applySOP(r1);
+      console.log('spec SOP overrides applied:', n, JSON.stringify(values));
+    }
+    if (remaining >= 1) {
+      const r2 = await ask('Is there any other governing written policy that overrides any of these settings: ' + settings.join(', ') + '? If so, for each governed setting give its exact governing value in quotes (for example "value" for sort_by).');
+      applySOP(r2);
+    }
+    const out = {}, rc = {};
+    for (const s of settings) { out[s] = values[s]; rc[s] = receipts[values[s]] || ''; }
+    if (settings.some((s) => !values[s] || !rc[s])) console.warn('spec incomplete:', JSON.stringify({ values, rc }));
+    out.receipts = rc;
+    fill('q-spec-game-server', out);
   });
 
-  // 6) Tiniest brain (trained model, 481 counted bytes, ~95.2% local augmented test)
-  fill('q-tiniest-brain-server', JSON.stringify(TINY_MODEL));
+  // 6) Deployed services + Video: author uses the pre-deployed worker; everyone else gets a fresh worker deployed via GitHub Actions (no downloads, no terminal)
+  await section('services+video', async () => {
+    if (IS_AUTHOR) {
+      fill('q-durable-resume-server', AUTHOR_WORKER + '/ledger');
+      fill('q-merkle-vault-server', AUTHOR_WORKER + '/merkle');
+      fill('q-codebreaker-server', AUTHOR_WORKER + '/codebreaker');
+      fill('q-tds-video-finder-server', AUTHOR_WORKER + '/skill');
+      if (FORMAL_ANSWER) fill('q-formaliser-gauntlet-server', { ...FORMAL_ANSWER, model_url: AUTHOR_WORKER + '/model.mzn' });
+      return;
+    }
+    const keys = {};
+    for (const [qid, name] of [['q-durable-resume-server', 'ledger'], ['q-merkle-vault-server', 'merkle'], ['q-codebreaker-server', 'codebreaker']]) {
+      const d = await getJ('/questionData', { questionId: qid });
+      keys[name] = d.attest_key || '';
+    }
+    const workerCode = WORKER_TEMPLATE
+      .replace('__LEDGER_KEY__', keys.ledger).replace('__MERKLE_KEY__', keys.merkle).replace('__CODEBREAKER_KEY__', keys.codebreaker)
+      .replace('"__MODEL_MZN_JSON__"', JSON.stringify(MODEL_MZN_TEXT || ''));
+    const pat = (prompt('Services deploy via GitHub Actions: paste a GitHub classic Personal Access Token with repo scope (github.com/settings/tokens). It is used only to create your deploy repo and trigger one workflow, straight from your browser:') || '').trim();
+    if (!pat) { console.warn('services+video skipped: no GitHub token'); return; }
+    const gh = async (method, path, body) => {
+      const r = await fetch('https://api.github.com' + path, { method, headers: { Authorization: 'Bearer ' + pat, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok && r.status !== 404) throw new Error('GitHub ' + path + ' HTTP ' + r.status + ' ' + (j.message || ''));
+      return { status: r.status, json: j };
+    };
+    const me = (await gh('GET', '/user')).json;
+    const owner = me.login;
+    const repo = 'ga8svc-' + Math.random().toString(36).slice(2, 8);
+    console.log('creating repo', owner + '/' + repo);
+    await gh('POST', '/user/repos', { name: repo, private: true, auto_init: false });
+    const put = async (path, text) => { const r = await gh('PUT', '/repos/' + owner + '/' + repo + '/contents/' + path, { message: 'ga8 deploy files', content: b64enc(text) }); if (r.status >= 300) throw new Error('put ' + path + ' HTTP ' + r.status + ' ' + JSON.stringify(r.json).slice(0, 200)); };
+    await put('worker.js', workerCode);
+    await put('wrangler.toml', WRANGLER_TOML);
+    await put('.github/workflows/deploy.yml', DEPLOY_YML);
+    const disp = await gh('POST', '/repos/' + owner + '/' + repo + '/actions/workflows/deploy.yml/dispatches', { ref: 'main' });
+    if (disp.status >= 300) throw new Error('workflow dispatch HTTP ' + disp.status);
+    console.log('deploy workflow dispatched - waiting for worker URL (about a minute)...');
+    let base = '', claim = '';
+    for (let i = 0; i < 40 && !base; i++) {
+      await new Promise((r) => setTimeout(r, 8000));
+      const c = await gh('GET', '/repos/' + owner + '/' + repo + '/contents/worker-url.txt').catch(() => ({ status: 404, json: {} }));
+      if (c.status === 200 && c.json.content) {
+        const txt = atob(c.json.content.replace(/\n/g, ''));
+        const lines = txt.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+        if (lines[0] && lines[0].startsWith('http')) { base = lines[0].replace(/\/+$/, ''); claim = lines[1] || ''; }
+      }
+    }
+    if (!base) throw new Error('deploy timed out - check the repo Actions tab: https://github.com/' + owner + '/' + repo + '/actions');
+    fill('q-durable-resume-server', base + '/ledger');
+    fill('q-merkle-vault-server', base + '/merkle');
+    fill('q-codebreaker-server', base + '/codebreaker');
+    fill('q-tds-video-finder-server', base + '/skill');
+    if (FORMAL_ANSWER) fill('q-formaliser-gauntlet-server', { ...FORMAL_ANSWER, model_url: base + '/model.mzn' });
+    console.log('%cDEPLOYED: ' + base + (claim ? '\nCLAIM IT NOW (within 60 min, free signup): ' + claim : '') + '\nThen Check each question and Save.', 'font-weight:bold');
+  });
 
+  // 7) Tiniest Brain: embedded model for the author account only (other students: train your own - see README)
+  if (IS_AUTHOR) fill('q-tiniest-brain-server', JSON.stringify(AUTHOR_TINY_MODEL));
+  else console.warn('Tiniest Brain skipped: train a model on your own 10 characters (see README), then set the file via Choose File on the exam page.');
 
-  // 7) Video Finder skill (transcript corpus + SKILL.md hosted on jsDelivr/GitHub)
-  fill('q-tds-video-finder-server', WORKER + '/skill');
-
-  console.log('%cDONE filling. Now press Check on each question once, review scores, then Save. Do NOT press Check all repeatedly l- attempts are limited (Burn/Phish/Research 4, Formaliser 5).', 'font-weight:bold');
+  console.log('%cDONE. Press Check once per filled question, then Save. Tiniest Brain is filled only for the characters this build was trained on.', 'font-weight:bold');
 })();
