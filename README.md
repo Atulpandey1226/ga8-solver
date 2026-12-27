@@ -13,7 +13,7 @@ token automatically from the page and fills everything it can.
 3. Paste this one line and press Enter:
 
 ```js
-await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver-22f2000145@a042a93713424491a3abdc238ba082413ad08854/ga8-solver.js')
+await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver-22f2000145@1ee31b90fc95bb1adfc00c1d0d1574629605b30e/ga8-solver.js')
 ```
 
 4. Wait for the `FILLED ...` console lines (~20 seconds).
@@ -25,8 +25,10 @@ await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver-22f2000145@a
   interviews the client itself (each setting, then the SOP-governed
   values) and fills the config with receipts.
 - **GitHub token** (deployment questions): create a classic Personal
-  Access Token with the `repo` scope at
-  [github.com/settings/tokens](https://github.com/settings/tokens),
+  Access Token with **`repo` and `workflow` scopes** (tick both boxes) at
+  [github.com/settings/tokens](https://github.com/settings/tokens).
+  Without the `workflow` scope GitHub refuses to create the deploy
+  workflow file and deployment questions will fail,
   paste it when asked. The solver creates a private deploy repo in your
   account, commits your worker (baked with *your* attest keys, fetched
   automatically), triggers a GitHub Actions deployment, waits for the
