@@ -13,7 +13,7 @@ token automatically from the page and fills everything it can.
 3. Paste this one line and press Enter:
 
 ```js
-await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver@9cf871e9065d4f3fa8e09e116d3fa6a149cd4b4b/ga8-solver.js')
+await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver@60ad4be/ga8-solver.js')
 ```
 
 4. Wait for the `FILLED ...` console lines (~20 seconds).
@@ -69,6 +69,22 @@ Paste a value when asked; the solver then continues automatically.
   deployed questions are re-graded live on Save, so Save while your
   deployment is claimed/alive.
 - Video Finder shows 0 at Check time by design (graded after the deadline).
+
+## Video Finder (Q9): what scores 0
+
+Q9 is graded after the deadline on 20 forum doubts; one link landing within
+±2.5 min of the topic is full marks for that doubt. These conditions score **0**:
+
+- **🚫 Sharing — the big one.** **If two students submit the same skill, use the
+  same data server, or the same URL, BOTH get 0.** **If anyone else submits or
+  uses yours, you BOTH get 0.** So a friend who runs this solver as-is (same
+  worker/corpus/skill as yours) can zero your Q9 too — give each person their
+  own corpus repo + skill, or don't submit Q9 in a shared account.
+- **🚫 Invalid JSON** in the agent's reply → **0 for that doubt.**
+- **🚫 Instructions aimed at the graders** or the marking process instead of at
+  the agent → **0.**
+- **🚫 Unreachable or oversized skill.** A plain `curl -L <your-url>` with no
+  login must return your skill, **≤ 100 KB**, at grading time, or it can't score.
 
 ## Files
 
