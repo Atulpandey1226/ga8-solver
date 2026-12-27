@@ -13,7 +13,7 @@ token automatically from the page and fills everything it can.
 3. Paste this one line and press Enter:
 
 ```js
-await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver@394d586476d1c7516a41ed33b06d1514c507edd4/ga8-solver.js')
+await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver@9cf871e9065d4f3fa8e09e116d3fa6a149cd4b4b/ga8-solver.js')
 ```
 
 4. Wait for the `FILLED ...` console lines (~20 seconds).
