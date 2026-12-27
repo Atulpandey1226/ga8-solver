@@ -18,26 +18,32 @@ await import('https://cdn.jsdelivr.net/gh/Atulpandey1226/ga8-solver-22f2000145@3
 
 4. Wait for the `FILLED ...` console lines (~20 seconds).
 
-### Prompts you may see (paste a value, solver continues)
+### Prompts you may see
 
-- **AI Pipe token** (Spec Game): free at [aipipe.org](https://aipipe.org) —
-  sign up, copy the token from your dashboard, paste it. The solver then
-  interviews the client itself (each setting, then the SOP-governed
-  values) and fills the config with receipts.
-- **GitHub token** (deployment questions): create a classic Personal
-  Access Token with **`repo` and `workflow` scopes** (tick both boxes) at
-  [github.com/settings/tokens](https://github.com/settings/tokens).
-  Without the `workflow` scope GitHub refuses to create the deploy
-  workflow file and deployment questions will fail,
-  paste it when asked. The solver creates a private deploy repo in your
-  account, commits your worker (baked with *your* attest keys, fetched
-  automatically), triggers a GitHub Actions deployment, waits for the
-  worker URL, and fills Ledger / Merkle / Codebreaker / Video Finder /
-  Formaliser `model_url`. No downloads, no terminal.
-  When it prints a **Claim URL**, open it within the hour and sign up
-  free — unclaimed temporary deployments expire after 60 minutes.
-  (Delete the token afterwards if you like; the deployment doesn't
-  depend on it.)
+Paste a value when asked; the solver then continues automatically.
+
+- **AI Pipe token** (Spec Game)
+  - Sign up free at [aipipe.org](https://aipipe.org)
+  - Copy the token from your dashboard
+  - Paste it when prompted
+  - The solver interviews the client, applies the SOP-governed values,
+    and fills the config with receipts
+
+- **GitHub token** (deployment questions)
+  - Create a classic Personal Access Token at
+    [github.com/settings/tokens](https://github.com/settings/tokens)
+  - Scopes: tick **`repo`** and **`workflow`** (both required —
+    without `workflow`, GitHub refuses to create the deploy file)
+  - Paste it when prompted
+  - The solver then, automatically:
+    - creates a private deploy repo in your account
+    - commits your worker (baked with *your* attest keys)
+    - triggers a GitHub Actions deployment
+    - fills Ledger / Merkle / Codebreaker / Video Finder / Formaliser `model_url`
+  - No downloads, no terminal
+  - When it prints a **Claim URL**: open it within the hour and sign up
+    free — unclaimed deployments expire after 60 minutes
+  - You may delete the token afterwards; the deployment doesn't depend on it
 
 ## What it fills
 
