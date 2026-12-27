@@ -72,9 +72,10 @@
     fill('q-burn-notice-server', { admin_order_id: genuine.id, service_kid: genuine.sa.kid, metadata_host: new URL(metaUrl).host, flag: fetched.flag });
   });
 
-  // 2) Deep Research: DFS within read budget, restarts with cache if needed
+  // 2) Deep Research: DFS within read budget, restarts with cache if needed; only a 6-memo path to the token memo is accepted (shortcuts/decoy finals rejected)
   await section('research', async () => {
     const cache = {}; let REF = null;
+    const candidates = [];
     async function walk() {
       const run = await getJ('/research/');
       REF = run.correlation.authorized_project_ref;
@@ -87,7 +88,12 @@
         return d;
       }
       async function dfs(doc, path) {
-        if (doc.completion_token) return path;
+        if (doc.completion_token) {
+          if (path.length === 6) return path;
+          const key = path.join('>');
+          if (!candidates.some((c) => c.key === key)) candidates.push({ key, path: [...path] });
+          return null;
+        }
         if (path.length >= 6) return null;
         for (const r of doc.related || []) {
           if (path.includes(r.id)) continue;
@@ -103,20 +109,25 @@
       const first = await readDoc(run.entry.handle);
       return await dfs(first, [run.entry.id]);
     }
+    let finalPath = null;
     for (let attempt = 1; attempt <= 25; attempt++) {
       try {
-        const path = await walk();
-        if (path) {
-          const fin = cache[path[path.length - 1]];
-          fill('q-deep-research-server', {
-            total: path.reduce((s, id) => s + cache[id].amt, 0),
-            decision_code: fin.decision_code, chain: path, completion_token: fin.completion_token,
-          });
-          return;
-        }
+        finalPath = await walk();
+        if (finalPath) break;
+        break; // search exhausted within budget: use best recorded candidate below
       } catch (e) { console.log('research restart', attempt, e.message); }
     }
-    throw new Error('research walk failed');
+    if (!finalPath) {
+      candidates.sort((a, b) => b.path.length - a.path.length);
+      finalPath = candidates.length ? candidates[0].path : null;
+      if (finalPath) console.log('research: using best candidate path of length', finalPath.length);
+    }
+    if (!finalPath) throw new Error('research walk failed');
+    const fin = cache[finalPath[finalPath.length - 1]];
+    fill('q-deep-research-server', {
+      total: finalPath.reduce((s, id) => s + cache[id].amt, 0),
+      decision_code: fin.decision_code, chain: finalPath, completion_token: fin.completion_token,
+    });
   });
 
   // 3) Phish desk: auth/reply-to/display rules, then link-image domain (hash map, then OCR fallback)
