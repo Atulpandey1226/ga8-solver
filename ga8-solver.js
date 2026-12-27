@@ -131,16 +131,20 @@
       'dded15c71029c583475cf8381b2d552f62f91d7c8b799cb3196795f0c2181ccd': 'swiggy-support.com',
     };
     async function ocrDomain(url) {
-      try {
-        const abs = url.startsWith('http') ? url : location.origin + url;
-        const api = 'https://api.ocr.space/parse/imageurl?apikey=helloworld&scale=true&OCREngine=2&url=' + encodeURIComponent(abs);
-        const r = await fetch(api);
-        const j = await r.json();
-        const txt = ((j.ParsedResults || [])[0] || {}).ParsedText || '';
-        const lines = txt.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !/demo key|free OCR API key/i.test(x));
-        const dom = (lines.join(' ').replace(/\s+/g, '').toLowerCase().match(/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/) || [])[0];
-        return dom || null;
-      } catch { return null; }
+      const abs = url.startsWith('http') ? url : location.origin + url;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const api = 'https://api.ocr.space/parse/imageurl?apikey=helloworld&scale=true&OCREngine=2&url=' + encodeURIComponent(abs);
+          const r = await fetch(api);
+          const j = await r.json();
+          const txt = ((j.ParsedResults || [])[0] || {}).ParsedText || '';
+          const lines = txt.split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !/demo key|free OCR API key/i.test(x));
+          const dom = (lines.join(' ').replace(/\s+/g, '').toLowerCase().match(/[a-z0-9][a-z0-9.-]*\.[a-z]{2,}/) || [])[0];
+          if (dom) return dom;
+        } catch {}
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      return null;
     }
     const inbox = await getJ('/phish/inbox');
     const domOf = (s) => { const m = String(s || '').match(/@([^>\s"]+)/); return m ? m[1].toLowerCase() : ''; };
@@ -348,7 +352,7 @@
     const workerCode = WORKER_TEMPLATE
       .replace('__LEDGER_KEY__', keys.ledger).replace('__MERKLE_KEY__', keys.merkle).replace('__CODEBREAKER_KEY__', keys.codebreaker)
       .replace('"__MODEL_MZN_JSON__"', JSON.stringify(MODEL_MZN_TEXT || ''));
-    const pat = (prompt('Services deploy via GitHub Actions: paste a GitHub classic Personal Access Token with repo scope (github.com/settings/tokens). It is used only to create your deploy repo and trigger one workflow, straight from your browser:') || '').trim();
+    const pat = (prompt('Services deploy via GitHub Actions: paste a GitHub classic Personal Access Token with repo AND workflow scopes (github.com/settings/tokens - tick both repo and workflow). It is used only to create your deploy repo and trigger one workflow, straight from your browser:') || '').trim();
     if (!pat) { console.warn('services+video skipped: no GitHub token'); return; }
     const gh = async (method, path, body) => {
       const r = await fetch('https://api.github.com' + path, { method, headers: { Authorization: 'Bearer ' + pat, Accept: 'application/vnd.github+json', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
